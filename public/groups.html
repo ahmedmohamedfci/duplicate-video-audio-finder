@@ -136,36 +136,41 @@
         .join("");
     }
 
+    // UI is served from http://127.0.0.1 — WebView2 blocks file:// media from an http
+    // origin, so all local/UNC paths stream via same-origin /api/media (Range-capable).
     function mediaSrc(m) {
       if (/^https?:\/\//i.test(m.path)) return m.path;
-      if (/^\\\\/.test(m.path)) return `/api/media/${m.file_id}`;
-      if (/^[a-zA-Z]:[\\/]/.test(m.path) || m.path.startsWith("/"))
-        return "file:///" + m.path.replace(/\\/g, "/");
       return `/api/media/${m.file_id}`;
-    }
-
-    function isLazyMediaSrc(src) {
-      return src.startsWith("/api/media/");
     }
 
     function applyAllVideos(vid, offset) {
       if (!vid || vid.dataset.scrubBound === "1") return;
       vid.dataset.scrubBound = "1";
+      const startScrub = () => {
+        if (!Number.isFinite(vid.duration) || vid.duration <= 0) return;
+        const skipDuration = vid.duration * (offset / 100);
+        vid.currentTime = skipDuration;
+        vid.play().catch(() => {});
+        clearInterval(vid._skipper);
+        vid._skipper = setInterval(() => {
+          vid.currentTime += skipDuration;
+        }, 500);
+      };
+      const stopScrub = () => {
+        vid.pause();
+        clearInterval(vid._skipper);
+        if (Number.isFinite(vid.duration) && vid.duration > 0) {
+          vid.currentTime = vid.duration * (offset / 100);
+        }
+      };
       const bind = () => {
         if (!Number.isFinite(vid.duration) || vid.duration <= 0) return;
         const skipDuration = vid.duration * (offset / 100);
         vid.currentTime = skipDuration;
-        vid.addEventListener("mouseenter", () => {
-          vid.play();
-          vid._skipper = setInterval(() => {
-            vid.currentTime += skipDuration;
-          }, 500);
-        });
-        vid.addEventListener("mouseleave", () => {
-          vid.pause();
-          vid.currentTime = skipDuration;
-          clearInterval(vid._skipper);
-        });
+        vid.addEventListener("mouseenter", startScrub);
+        vid.addEventListener("mouseleave", stopScrub);
+        // First hover may have loaded the src; resume scrub if still hovered.
+        if (vid.matches(":hover")) startScrub();
       };
       if (vid.readyState >= 1) bind();
       else vid.addEventListener("loadeddata", bind, { once: true });
@@ -212,16 +217,14 @@
           const res = m.width && m.height ? `${m.width}×${m.height}` : "—";
           const queued = !!m.queued_delete;
           const src = mediaSrc(m);
-          const lazy = isLazyMediaSrc(src);
           return `
           <article class="member-card ${queued ? "is-queued" : ""} ${m.is_keep ? "is-keep" : ""}" data-file="${m.file_id}">
             <div class="member-stage">
               <video
                 controls
-                preload="${lazy ? "none" : "metadata"}"
+                preload="none"
                 data-media-id="${m.file_id}"
                 data-media-src="${escapeHtml(src)}"
-                ${lazy ? "" : `src="${escapeHtml(src)}" data-loaded="1"`}
               ></video>
             </div>
             <div class="member-meta">
@@ -244,10 +247,6 @@
           </article>`;
         })
         .join("");
-
-      grid.querySelectorAll("video").forEach((vid) => {
-        if (vid.dataset.loaded === "1") applyAllVideos(vid, 10);
-      });
     }
 
     async function openGroup(id) {
@@ -303,6 +302,14 @@
       "pointerdown",
       (e) => {
         const video = e.target.closest("video");
+        if (video) ensureMediaSrc(video);
+      },
+      true
+    );
+    $("member-grid").addEventListener(
+      "mouseenter",
+      (e) => {
+        const video = e.target.closest?.("video") || (e.target.tagName === "VIDEO" ? e.target : null);
         if (video) ensureMediaSrc(video);
       },
       true
